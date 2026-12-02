@@ -59,7 +59,7 @@ flowchart LR
 | MCP server: stateless Streamable HTTP as an OAuth 2.1 resource server (JWT, RFC 9728 metadata, Origin check) | ✅ Done |
 | Nested archives (Spring Boot fat jar, WAR, EAR) and package filter | ✅ Done |
 | Parser fidelity (lambdas / method references) | 📋 Planned |
-| AWS deployment (Terraform) | 🚧 Next |
+| AWS deployment: serverless (Lambda, Aura Free, SQS FIFO), Terraform (ADR-0014) | 🚧 Next |
 
 ## Quick start
 
@@ -263,18 +263,19 @@ generates and publishing the public key, so the server validates them exactly as
 
 ## Roadmap & cloud vision
 
-The MCP server works end to end locally and is ready to run as a shared, authenticated service. The next step is
-scaling to the cloud with an event-driven architecture on AWS:
+The MCP server works end to end locally and is ready to run as a shared, authenticated service. The next step is a
+serverless, event-driven deployment on AWS, built as the minimal infrastructure that makes the system work and costs
+close to nothing while idle ([ADR-0014](docs/adr/0014-serverless-deployment-on-aws.md)):
 
-1. **Ingestion**: uploading a JAR to Amazon S3 emits an event that, through Amazon EventBridge, starts an analysis task
-   on Amazon ECS (Fargate).
-2. **Analysis**: the task parses the JAR and populates the graph database, either Neo4j (Aura or self-managed on AWS)
-   or Amazon Neptune.
-3. **MCP server**: runs as an ECS service behind a load balancer, with the `http` profile (stateless, so any task
-   answers any request).
+1. **Ingestion**: uploading a JAR to Amazon S3 emits an event that Amazon EventBridge routes to an Amazon SQS FIFO
+   queue, so analyses run one at a time, in upload order.
+2. **Analysis**: an AWS Lambda function parses the JAR and populates a Neo4j Aura Free database; the packages to
+   analyze travel with the upload, as object metadata.
+3. **MCP server**: the same jar runs on AWS Lambda behind a function URL, with the `http` profile (stateless, so any
+   execution environment answers any request). No VPC, NAT gateway or load balancer.
 4. **Security**: MCP clients authenticate with OAuth 2.1, as required by the MCP authorization specification, with
-   Amazon Cognito as the authorization server (Essentials plan, for resource indicators); IAM roles govern access
-   between AWS services.
+   Amazon Cognito as the authorization server (Essentials plan, for resource indicators); each function has its own
+   least-privilege IAM role, and the database password never enters the Terraform state.
 5. **Infrastructure as code**: the whole AWS infrastructure is provisioned with Terraform.
 
 ## License
