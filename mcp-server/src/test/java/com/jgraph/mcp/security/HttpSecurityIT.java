@@ -164,6 +164,19 @@ class HttpSecurityIT {
     }
 
     @Test
+    void shouldServeTheGraphModelResourceWithAValidToken() {
+        // Over STDIO the resource is covered elsewhere; this pins it for the stateless HTTP server too
+        HttpResponse<String> response = post(jsonRpc(8, "resources/read", Map.of("uri", "graph://model")),
+                bearer(validToken().serialize()));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.has("error")).as(response.body()).isFalse();
+        assertThat(body.path("result").path("contents").path(0).path("uri").asString()).isEqualTo("graph://model");
+        assertThat(body.path("result").path("contents").path(0).path("text").asString()).contains("CALLS");
+    }
+
+    @Test
     void shouldAnswerEveryCallSentInParallel() {
         String token = validToken().serialize();
         List<Integer> ids = IntStream.rangeClosed(1, 50).boxed().toList();
