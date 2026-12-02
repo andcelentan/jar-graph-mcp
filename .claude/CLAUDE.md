@@ -11,9 +11,13 @@ Bytecode analyzer (ASM) → Neo4j knowledge graph → MCP server that lets AI as
 - `mcp-server`: Spring AI 2.0.1 / Spring Boot 4.1.1 MCP server (ADR-0009): `find_implementations`,
   `describe_class`, `find_callers`, `query_graph` and the `graph://model` resource; STDIO by default, stateless
   Streamable HTTP as an OAuth 2.1 resource server with the `http` profile (ADR-0013).
-- Target: event-driven on AWS, provisioned with Terraform (S3 upload → EventBridge → ECS/Fargate analysis task;
-  Neo4j Aura/self-managed or Neptune; MCP server as an ECS service; OAuth 2.1 for MCP clients, e.g. Cognito; IAM roles
-  between AWS services). Local design choices should not block that path.
+- Target (ADR-0014): serverless on AWS (`eu-west-1`), close to zero cost while idle, provisioned with Terraform. Both
+  components on Lambda outside any VPC (no NAT, no load balancer); S3 upload → EventBridge → SQS FIFO queue with one
+  message group → analyzer Lambda (one analysis at a time, since each wipes the database); MCP server = the same jar
+  run by Lambda Web Adapter behind a function URL (auth `NONE`, the app validates OAuth tokens); Neo4j Aura Free
+  (public `neo4j+s://` endpoint, single user that can write); Cognito Essentials as authorization server; Neo4j
+  password in a Parameter Store `SecureString` written with the write-only `value_wo`, never in the Terraform state.
+  Local design choices should not block that path.
 
 ## Commands
 
@@ -255,10 +259,13 @@ persistence, graph model, configuration or test strategy.
 ## Backlog (agreed, not started)
 
 - MCP server (ADR-0009): all tools, the `graph://model` resource, the end-to-end STDIO test (ADR-0011) and stateless
-  Streamable HTTP with OAuth (ADR-0013) done. Next: AWS deployment with Terraform (own ADR; the developer writes the
-  Terraform). Open points from ADR-0013: an unauthenticated health endpoint for the load balancer; Cognito Essentials
-  with managed login, a Cognito resource server whose identifier is the resource URL, and a pre-registered client;
-  restricted write access to the task definition (issuer and resource URL are trust anchors).
+  Streamable HTTP with OAuth (ADR-0013) done. Next: AWS deployment (ADR-0014; the developer writes the Terraform, in
+  `infra/bootstrap` for the state bucket and `infra/app` for the rest). Two spikes first: the server jar on Lambda with
+  Web Adapter (and SnapStart, kept only if the Neo4j driver reconnects after a restore), answering `initialize` and a
+  tool call with a valid token; an analyzer handler (SQS event → EventBridge event → S3 object, archive to `/tmp`,
+  package filter from `x-amz-meta-include` or `ANALYZER_INCLUDE`, refused before touching the database without one).
+  The account's Lambda concurrency limit is 10 (quota increase requested separately); restrict
+  `lambda:UpdateFunctionConfiguration` (issuer and resource URL are trust anchors).
   - Requirement for every tool: **never an empty answer without saying why.** Same gap as Spring Data for other
     runtime-generated implementations (Feign clients); MapStruct and Lombok are fine (code generated at compile time,
     present in the JAR).
