@@ -97,8 +97,14 @@ of its steps.
   written), refuses non-archives before downloading, downloads through `ArchiveStore` (`S3ArchiveStore`: one
   `GetObject`, bytes + user metadata, JDK HTTP client only) to a unique file in `/tmp` that is always deleted, takes
   the filter from metadata `include` else `ANALYZER_INCLUDE`, and refuses without one before opening the graph.
-  Upload problems throw `AnalysisRejectedException`; every failure is thrown so SQS retries and then dead-letters the
-  message. One repository (driver) per invocation. `AnalysisHandlerTest` uses a fake store and a recording repository.
+  Upload problems (and messages that are not S3 events) throw `AnalysisRejectedException`, which the handler catches
+  and moves at once to the FIFO dead-letter queue through `RejectedUploads` (`SqsDeadLetterQueue`: original body, same
+  group, original message id as deduplication id, `rejection-reason` attribute; URL from `ANALYSIS_DLQ_URL`, required
+  at startup; needs `sqs:SendMessage` on the DLQ): retrying cannot help and would hold up the single FIFO group. It
+  returns only once the copy is stored, else it throws and the message is retried, never lost. Every other failure is
+  thrown, so SQS retries it and then dead-letters it (no `rejection-reason`). One repository (driver) per invocation.
+  `AnalysisHandlerTest` (fake store, fake dead-letter queue, recording repository; validated by mutation) and
+  `SqsDeadLetterQueueTest` (an `SqsClient` implementing only `sendMessage`).
 - **Cross-file invariant:** the method signature string is built in two places, `JavaMethod.signature()` and
   `ModelBuildingMethodVisitor` (caller and call-target signatures). Both must stay `owner#name + descriptor`, or
   `CALLS` stop matching declared methods; the resolvers build and split it with the helpers of `TypeHierarchy`.
