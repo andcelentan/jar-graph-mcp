@@ -8,6 +8,8 @@ Bytecode analyzer (ASM) → Neo4j knowledge graph → MCP server that lets AI as
 (classes, methods, calls, hierarchies) deterministically instead of guessing it.
 
 - `analyzer`: archive parsing (jar, war, ear, nested jars; ADR-0012) + graph persistence.
+- `analyzer-lambda`: the analyzer as an AWS Lambda function fed by an SQS queue (ADR-0014); its own module so the
+  command line does not carry the AWS SDK.
 - `mcp-server`: Spring AI 2.0.1 / Spring Boot 4.1.1 MCP server (ADR-0009): `find_implementations`,
   `describe_class`, `find_callers`, `query_graph` and the `graph://model` resource; STDIO by default, stateless
   Streamable HTTP as an OAuth 2.1 resource server with the `http` profile (ADR-0013).
@@ -32,6 +34,9 @@ mvn -pl analyzer -am verify -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false 
 
 # Run the analyzer (compile first) on a .jar/.war/.ear. It WIPES the target Neo4j database before writing.
 mvn -q -pl analyzer exec:java -Dexec.mainClass=com.jgraph.analyzer.AppAnalyzer -Dexec.args="path/to/app.jar --include com.acme.*"
+
+# Build the Lambda jar of the analyzer (shaded, analyzer-lambda/target/analyzer-lambda-1.0.0-SNAPSHOT.jar)
+mvn -pl analyzer-lambda -am package
 
 # Build the MCP server (executable jar); an MCP client starts it with `java -jar` and talks over stdin/stdout
 mvn -pl mcp-server -am package
@@ -63,7 +68,7 @@ env var: `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, and `ANALYZER_INCLUDE`
 
 ## Analyzer architecture
 
-`AppAnalyzer` (CLI) → `ArchiveClassFileSource` → `BytecodeReader` → `ModelResolver` (`CallResolver` →
+`AppAnalyzer` (CLI) or `AnalysisHandler` (Lambda) → `Analysis.run` → `ArchiveClassFileSource` → `BytecodeReader` → `ModelResolver` (`CallResolver` →
 `OverrideResolver`) → `GraphRepository.initSchema()` / `deleteAll()` / `save()`, passing an `AnalysisResult` along
 (extract → transform → load). `ModelResolver` is the only public class of the `resolver` package and fixes the order
 of its steps.
@@ -85,6 +90,15 @@ of its steps.
   input checks and before reading the archive, `GraphRepository.verifyConnectivity()` fails fast (exit 1) on an
   unreachable database or wrong credentials; a missing Neo4j setting is exit 2. `AppAnalyzer.run(Supplier<GraphRepository>,
   args)` takes the repository so `AppAnalyzerTest` checks the order of the calls with a recording fake.
+- `Analysis.run(archive, filter, repository)` is the one pipeline (read, resolve, `initSchema`/`deleteAll`/`save`),
+  returning `ANALYZED` or `NO_MATCHING_CLASS` (graph left as it is); callers check input and connectivity first.
+- Lambda (`analyzer-lambda`, package `lambda`): `AnalysisHandler` (`RequestHandler<SQSEvent, Void>`) reads each SQS
+  body as the EventBridge "Object Created" event (`UploadedArchive`; the key arrives decoded, spaces and `+` as
+  written), refuses non-archives before downloading, downloads through `ArchiveStore` (`S3ArchiveStore`: one
+  `GetObject`, bytes + user metadata, JDK HTTP client only) to a unique file in `/tmp` that is always deleted, takes
+  the filter from metadata `include` else `ANALYZER_INCLUDE`, and refuses without one before opening the graph.
+  Upload problems throw `AnalysisRejectedException`; every failure is thrown so SQS retries and then dead-letters the
+  message. One repository (driver) per invocation. `AnalysisHandlerTest` uses a fake store and a recording repository.
 - **Cross-file invariant:** the method signature string is built in two places, `JavaMethod.signature()` and
   `ModelBuildingMethodVisitor` (caller and call-target signatures). Both must stay `owner#name + descriptor`, or
   `CALLS` stop matching declared methods; the resolvers build and split it with the helpers of `TypeHierarchy`.
@@ -264,9 +278,11 @@ persistence, graph model, configuration or test strategy.
   with Web Adapter layer v30 and an executable `run.sh`; cold start 7.4 s, 1.3 s with SnapStart; the function URL
   renames `WWW-Authenticate`, so clients rely on the well-known metadata address; its random URL reaches the server as
   the `mcp_resource_url` variable in a second apply, a `check` block warns until it matches; function URL on alias
-  `live`; SnapStart kept unless the first tool call shows the Neo4j driver failing after a restore). Next spike: an
-  analyzer handler (SQS event → EventBridge event → S3 object, archive to `/tmp`,
-  package filter from `x-amz-meta-include` or `ANALYZER_INCLUDE`, refused before touching the database without one).
+  `live`; SnapStart kept unless the first tool call shows the Neo4j driver failing after a restore). Analyzer spike done
+  (S3 → EventBridge → SQS FIFO → `AnalysisHandler` → Aura Free: a 40 MB fat jar with 19,851 class files analyzed and
+  written in 1.7 s, 4.3 s in all, under 300 MB of memory; use 1024 MB and a 5 minute timeout, so the queue's
+  visibility timeout drops to 30 minutes; recent Aura instances name the user after the instance id, not `neo4j`).
+  Next: the Terraform.
   The account's Lambda concurrency limit is 10 (quota increase requested separately); restrict
   `lambda:UpdateFunctionConfiguration` (issuer and resource URL are trust anchors).
   - Requirement for every tool: **never an empty answer without saying why.** Same gap as Spring Data for other

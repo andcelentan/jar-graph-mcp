@@ -59,6 +59,7 @@ flowchart LR
 | MCP server: stateless Streamable HTTP as an OAuth 2.1 resource server (JWT, RFC 9728 metadata, Origin check) | ✅ Done |
 | Nested archives (Spring Boot fat jar, WAR, EAR) and package filter | ✅ Done |
 | Parser fidelity (lambdas / method references) | 📋 Planned |
+| Analyzer as an AWS Lambda function (SQS FIFO events, package filter from the upload's metadata) | ✅ Done |
 | AWS deployment: serverless (Lambda, Aura Free, SQS FIFO), Terraform (ADR-0014) | 🚧 Next |
 
 ## Quick start
