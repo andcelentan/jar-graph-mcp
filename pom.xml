@@ -21,11 +21,18 @@
         <!-- mcp-server only: imported as BOMs in that module, so they do not change the analyzer's versions -->
         <spring-boot.version>4.1.1</spring-boot.version>
         <spring-ai.version>2.0.1</spring-ai.version>
+        <!-- analyzer-lambda only (ADR-0014) -->
+        <aws-sdk.version>2.60.4</aws-sdk.version>
+        <aws-lambda-java-core.version>1.4.1</aws-lambda-java-core.version>
+        <aws-lambda-java-events.version>3.16.1</aws-lambda-java-events.version>
+        <jackson.version>2.23.1</jackson.version>
+        <maven.shade.version>3.6.2</maven.shade.version>
     </properties>
 
     <modules>
         <module>mcp-server</module>
         <module>analyzer</module>
+        <module>analyzer-lambda</module>
     </modules>
 
     <dependencyManagement>
@@ -54,6 +61,30 @@
                 <groupId>org.apache.commons</groupId>
                 <artifactId>commons-lang3</artifactId>
                 <version>3.21.0</version>
+            </dependency>
+
+            <!-- AWS Lambda entry point of the analyzer (analyzer-lambda) -->
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${aws-sdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.amazonaws</groupId>
+                <artifactId>aws-lambda-java-core</artifactId>
+                <version>${aws-lambda-java-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.amazonaws</groupId>
+                <artifactId>aws-lambda-java-events</artifactId>
+                <version>${aws-lambda-java-events.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>${jackson.version}</version>
             </dependency>
 
             <!-- Test -->
@@ -92,6 +123,12 @@
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <version>${spring-boot.version}</version>
+                </plugin>
+                <!-- Builds the single jar deployed to AWS Lambda by analyzer-lambda -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-shade-plugin</artifactId>
+                    <version>${maven.shade.version}</version>
                 </plugin>
                 <!-- Runs *IT classes (Docker-backed integration tests) during `mvn verify` -->
                 <plugin>
