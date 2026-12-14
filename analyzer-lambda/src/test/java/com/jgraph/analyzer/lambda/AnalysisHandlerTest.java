@@ -24,9 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The handler against a fake S3 and a recording repository: an upload that cannot be analyzed is refused before the
- * graph is touched, every failure is thrown so the message goes back to the queue, and the downloaded archive never
- * stays in {@code /tmp}.
+ * The handler against a fake S3, a fake dead-letter queue and a recording repository: an upload that cannot be analyzed
+ * is refused before the graph is touched and moved at once to the dead-letter queue with its reason, any other failure
+ * is thrown so the message goes back to the queue, and the downloaded archive never stays in {@code /tmp}.
  */
 class AnalysisHandlerTest {
 
@@ -38,6 +38,7 @@ class AnalysisHandlerTest {
     private Path workDirectory;
     private Path uploadedJar;
     private final FakeArchiveStore store = new FakeArchiveStore();
+    private final RecordingDeadLetterQueue deadLetters = new RecordingDeadLetterQueue();
     private final RecordingRepository repository = new RecordingRepository();
     private Optional<String> defaultInclude = Optional.empty();
 
@@ -58,6 +59,7 @@ class AnalysisHandlerTest {
         assertThat(repository.calls).containsExactly("verifyConnectivity", "initSchema", "deleteAll", "save", "close");
         assertThat(repository.saved.classes()).hasSize(2);
         assertThat(workDirectory).isEmptyDirectory();
+        assertThat(deadLetters.reasons).isEmpty();
     }
 
     @Test
@@ -74,18 +76,22 @@ class AnalysisHandlerTest {
         store.metadata.put("include", "com.nonexistent");
         defaultInclude = Optional.of(FIXTURE_PACKAGE);
 
-        assertThatThrownBy(() -> handler().handleRequest(event("app.jar"), null))
-                .isInstanceOf(AnalysisRejectedException.class)
-                .hasMessageContaining("matches com.nonexistent");
+        handler().handleRequest(event("app.jar"), null);
+
+        assertThat(deadLetters.reasons).singleElement().asString().contains("matches com.nonexistent");
         assertThat(repository.calls).doesNotContain("deleteAll");
     }
 
     @Test
-    void shouldRefuseAnUploadWithoutPackagesBeforeOpeningTheGraph() {
-        assertThatThrownBy(() -> handler().handleRequest(event("app.jar"), null))
-                .isInstanceOf(AnalysisRejectedException.class)
-                .hasMessageContaining("--metadata include=")
-                .hasMessageContaining("ANALYZER_INCLUDE");
+    void shouldMoveAnUploadWithoutPackagesToTheDeadLetterQueueBeforeOpeningTheGraph() {
+        SQSEvent event = event("app.jar");
+
+        handler().handleRequest(event, null);
+
+        assertThat(deadLetters.messages).containsExactly(event.getRecords().getFirst());
+        assertThat(deadLetters.reasons).singleElement().asString()
+                .contains("--metadata include=")
+                .contains("ANALYZER_INCLUDE");
         assertThat(repository.opened).isFalse();
         assertThat(workDirectory).isEmptyDirectory();
     }
@@ -94,17 +100,17 @@ class AnalysisHandlerTest {
     void shouldRefuseAnInvalidPackageFilter() {
         store.metadata.put("include", "com/acme");
 
-        assertThatThrownBy(() -> handler().handleRequest(event("app.jar"), null))
-                .isInstanceOf(AnalysisRejectedException.class)
-                .hasMessageContaining("Invalid package filter");
+        handler().handleRequest(event("app.jar"), null);
+
+        assertThat(deadLetters.reasons).singleElement().asString().contains("Invalid package filter");
         assertThat(repository.opened).isFalse();
     }
 
     @Test
     void shouldRefuseAnObjectThatIsNotAnArchiveWithoutDownloadingIt() {
-        assertThatThrownBy(() -> handler().handleRequest(event("notes.txt"), null))
-                .isInstanceOf(AnalysisRejectedException.class)
-                .hasMessageContaining("Not a .jar, .war or .ear");
+        handler().handleRequest(event("notes.txt"), null);
+
+        assertThat(deadLetters.reasons).singleElement().asString().contains("Not a .jar, .war or .ear");
         assertThat(store.requested).isEmpty();
     }
 
@@ -112,9 +118,9 @@ class AnalysisHandlerTest {
     void shouldLeaveTheGraphAloneWhenNoClassMatches() {
         store.metadata.put("include", "com.nonexistent");
 
-        assertThatThrownBy(() -> handler().handleRequest(event("app.jar"), null))
-                .isInstanceOf(AnalysisRejectedException.class)
-                .hasMessageContaining("the graph is left as it is");
+        handler().handleRequest(event("app.jar"), null);
+
+        assertThat(deadLetters.reasons).singleElement().asString().contains("the graph is left as it is");
         assertThat(repository.calls).containsExactly("verifyConnectivity", "close");
         assertThat(workDirectory).isEmptyDirectory();
     }
@@ -128,20 +134,34 @@ class AnalysisHandlerTest {
                 .isInstanceOf(ServiceUnavailableException.class);
         assertThat(repository.calls).containsExactly("verifyConnectivity", "close");
         assertThat(workDirectory).isEmptyDirectory();
+        // Transient: SQS retries it, the handler does not dead-letter it
+        assertThat(deadLetters.messages).isEmpty();
     }
 
     @Test
-    void shouldRejectAMessageThatIsNotAnS3Event() {
+    void shouldKeepARejectedUploadInTheQueueWhenTheDeadLetterQueueCannotStoreIt() {
+        deadLetters.unavailable = true;
+
+        // Thrown, so the message is not deleted: it is retried, and never lost
+        assertThatThrownBy(() -> handler().handleRequest(event("app.jar"), null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("dead-letter queue unavailable");
+    }
+
+    @Test
+    void shouldMoveAMessageThatIsNotAnS3EventToTheDeadLetterQueue() {
         SQSEvent event = sqsEvent("{\"source\":\"aws.ec2\",\"detail-type\":\"EC2 Instance State-change Notification\"}");
 
-        assertThatThrownBy(() -> handler().handleRequest(event, null))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Not an S3 \"Object Created\" event");
+        handler().handleRequest(event, null);
+
+        assertThat(deadLetters.reasons).singleElement().asString()
+                .contains("Unreadable message message-1")
+                .contains("Not an S3 \"Object Created\" event");
         assertThat(repository.opened).isFalse();
     }
 
     private AnalysisHandler handler() {
-        return new AnalysisHandler(store, repository, () -> defaultInclude, workDirectory);
+        return new AnalysisHandler(store, deadLetters, repository, () -> defaultInclude, workDirectory);
     }
 
     /** An "Object Created" event as S3 sends it to EventBridge (fields the handler does not read trimmed). */
@@ -186,6 +206,23 @@ class AnalysisHandlerTest {
             requested.add(archive);
             Files.copy(uploadedJar, target);
             return Map.copyOf(metadata);
+        }
+    }
+
+    /** Records what is dead-lettered, or fails like an unreachable queue. */
+    private static final class RecordingDeadLetterQueue implements RejectedUploads {
+
+        final List<SQSEvent.SQSMessage> messages = new ArrayList<>();
+        final List<String> reasons = new ArrayList<>();
+        boolean unavailable;
+
+        @Override
+        public void deadLetter(SQSEvent.SQSMessage message, String reason) {
+            if (unavailable) {
+                throw new IllegalStateException("dead-letter queue unavailable");
+            }
+            messages.add(message);
+            reasons.add(reason);
         }
     }
 

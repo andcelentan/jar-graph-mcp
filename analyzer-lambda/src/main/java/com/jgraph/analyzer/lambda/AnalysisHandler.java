@@ -25,9 +25,15 @@ import java.util.function.Supplier;
  * SQS FIFO queue with one message group, and this function consumes the queue one message at a time, so analyses,
  * which replace the whole graph, never overlap.
  * <p>
- * Every failure is thrown: Lambda then returns the message to the queue, and after its last attempt SQS moves it to
- * the dead-letter queue. Problems with the upload itself ({@link AnalysisRejectedException}) are found before the
- * database is touched; the package filter (ADR-0012) comes from the object metadata {@code include}, set at upload with
+ * Two kinds of failure, handled differently:
+ * <ul>
+ *   <li>the upload can never be analyzed (not an archive, no package filter, no matching class, a message that is not
+ *   an S3 event): found before the database is touched, and moved at once to the dead-letter queue with the reason
+ *   ({@link RejectedUploads}), since retrying cannot help and would hold up every later upload of the FIFO queue;</li>
+ *   <li>anything else (Neo4j or S3 unreachable, a write that fails) is thrown: Lambda returns the message to the queue,
+ *   and after its last attempt SQS moves it to the same dead-letter queue.</li>
+ * </ul>
+ * The package filter (ADR-0012) comes from the object metadata {@code include}, set at upload with
  * {@code aws s3 cp app.jar s3://bucket/ --metadata include=com.acme}, or else from {@code ANALYZER_INCLUDE}.
  */
 public final class AnalysisHandler implements RequestHandler<SQSEvent, Void> {
@@ -37,6 +43,7 @@ public final class AnalysisHandler implements RequestHandler<SQSEvent, Void> {
 
     private final ObjectMapper json = new ObjectMapper();
     private final ArchiveStore archives;
+    private final RejectedUploads rejectedUploads;
     private final Supplier<GraphRepository> repositories;
     private final Supplier<Optional<String>> defaultInclude;
     private final Path workDirectory;
@@ -44,14 +51,16 @@ public final class AnalysisHandler implements RequestHandler<SQSEvent, Void> {
     /** The constructor Lambda calls, once per execution environment. */
     public AnalysisHandler() {
         this(S3ArchiveStore.fromEnvironment(),
+                SqsDeadLetterQueue.fromEnvironment(),
                 () -> new Neo4jGraphRepository(DatabaseConfig.load()),
                 () -> AnalysisConfig.load().include(),
                 Path.of(System.getProperty("java.io.tmpdir")));
     }
 
-    AnalysisHandler(ArchiveStore archives, Supplier<GraphRepository> repositories,
+    AnalysisHandler(ArchiveStore archives, RejectedUploads rejectedUploads, Supplier<GraphRepository> repositories,
                     Supplier<Optional<String>> defaultInclude, Path workDirectory) {
         this.archives = archives;
+        this.rejectedUploads = rejectedUploads;
         this.repositories = repositories;
         this.defaultInclude = defaultInclude;
         this.workDirectory = workDirectory;
@@ -61,9 +70,24 @@ public final class AnalysisHandler implements RequestHandler<SQSEvent, Void> {
     public Void handleRequest(SQSEvent event, Context context) {
         // The event source mapping sends one message at a time (batch size 1); a loop keeps a larger batch correct
         for (SQSEvent.SQSMessage message : event.getRecords()) {
-            analyze(UploadedArchive.fromEventBridgeEvent(message.getBody(), json));
+            try {
+                analyze(upload(message));
+            } catch (AnalysisRejectedException e) {
+                System.err.println("Upload rejected, moved to the dead-letter queue: " + e.getMessage());
+                // Throws if the copy cannot be stored: the message then stays in the queue, retried, never lost
+                rejectedUploads.deadLetter(message, e.getMessage());
+            }
         }
         return null;
+    }
+
+    private UploadedArchive upload(SQSEvent.SQSMessage message) {
+        try {
+            return UploadedArchive.fromEventBridgeEvent(message.getBody(), json);
+        } catch (IllegalArgumentException e) {
+            // A message the rule should never have sent: reading it again will not change it
+            throw new AnalysisRejectedException("Unreadable message " + message.getMessageId() + ": " + e.getMessage());
+        }
     }
 
     private void analyze(UploadedArchive upload) {
