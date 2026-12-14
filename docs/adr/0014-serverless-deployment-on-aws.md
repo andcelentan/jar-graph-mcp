@@ -4,7 +4,8 @@ Date: 2026-12-02
 
 ## Status
 
-Accepted. Replaces the deployment target assumed by [ADR-0013](0013-stateless-streamable-http-with-oauth.md) (an ECS
+Accepted, amended by [ADR-0015](0015-function-url-resource-url-in-two-applies.md) (resource URL set in a second
+apply). Replaces the deployment target assumed by [ADR-0013](0013-stateless-streamable-http-with-oauth.md) (an ECS
 service behind a load balancer); the decisions of ADR-0013 on transport and authorization are unchanged.
 
 ## Context

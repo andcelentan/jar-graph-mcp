@@ -19,3 +19,4 @@ Format: [Michael Nygard's ADR](https://cognitect.com/blog/2011/11/15/documenting
 | [0012](0012-read-nested-archives-filter-packages.md) | Read nested archives, analyze the packages chosen by configuration | Accepted |
 | [0013](0013-stateless-streamable-http-with-oauth.md) | Serve MCP over stateless Streamable HTTP, as an OAuth 2.1 resource server | Accepted |
 | [0014](0014-serverless-deployment-on-aws.md) | Deploy on AWS Lambda with Neo4j Aura Free, provisioned with Terraform | Accepted |
+| [0015](0015-function-url-resource-url-in-two-applies.md) | Give the MCP server its function URL in a second apply | Accepted |
