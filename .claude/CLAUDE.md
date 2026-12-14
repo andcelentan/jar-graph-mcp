@@ -260,9 +260,12 @@ persistence, graph model, configuration or test strategy.
 
 - MCP server (ADR-0009): all tools, the `graph://model` resource, the end-to-end STDIO test (ADR-0011) and stateless
   Streamable HTTP with OAuth (ADR-0013) done. Next: AWS deployment (ADR-0014; the developer writes the Terraform, in
-  `infra/bootstrap` for the state bucket and `infra/app` for the rest). Two spikes first: the server jar on Lambda with
-  Web Adapter (and SnapStart, kept only if the Neo4j driver reconnects after a restore), answering `initialize` and a
-  tool call with a valid token; an analyzer handler (SQS event → EventBridge event → S3 object, archive to `/tmp`,
+  `infra/bootstrap` for the state bucket and `infra/app` for the rest). Server spike done (ADR-0015: unchanged jar
+  with Web Adapter layer v30 and an executable `run.sh`; cold start 7.4 s, 1.3 s with SnapStart; the function URL
+  renames `WWW-Authenticate`, so clients rely on the well-known metadata address; its random URL reaches the server as
+  the `mcp_resource_url` variable in a second apply, a `check` block warns until it matches; function URL on alias
+  `live`; SnapStart kept unless the first tool call shows the Neo4j driver failing after a restore). Next spike: an
+  analyzer handler (SQS event → EventBridge event → S3 object, archive to `/tmp`,
   package filter from `x-amz-meta-include` or `ANALYZER_INCLUDE`, refused before touching the database without one).
   The account's Lambda concurrency limit is 10 (quota increase requested separately); restrict
   `lambda:UpdateFunctionConfiguration` (issuer and resource URL are trust anchors).
